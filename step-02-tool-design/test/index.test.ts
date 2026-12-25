@@ -5,28 +5,35 @@ import worker from "../src/index.ts";
 const PROTOCOL_VERSION = "2026-07-28";
 
 interface ToolReply {
-	result: { isError?: boolean; content: { type: string; text: string }[] };
+	result: {
+		isError?: boolean;
+		content: { type: string; text: string }[];
+		structuredContent?: Record<string, unknown>;
+	};
 }
 
-// Sends one tools/call request to our Worker, the way an MCP client would.
-// Every call gets a brand-new server, so a note can only survive in KV.
-async function callTool(name: string, args: Record<string, unknown>) {
+interface ListReply {
+	result: { tools: { name: string; outputSchema?: object; annotations?: object }[] };
+}
+
+// Sends one request to our Worker, the way an MCP client would.
+// Every request gets a brand-new server, so a note can only survive in KV.
+async function send<T>(method: string, params: Record<string, unknown>, name?: string) {
 	const request = new Request<unknown, IncomingRequestCfProperties>("https://example.com/mcp", {
 		method: "POST",
 		headers: {
 			"content-type": "application/json",
 			accept: "application/json, text/event-stream",
 			"mcp-protocol-version": PROTOCOL_VERSION,
-			"mcp-method": "tools/call",
-			"mcp-name": name,
+			"mcp-method": method,
+			...(name && { "mcp-name": name }),
 		},
 		body: JSON.stringify({
 			jsonrpc: "2.0",
 			id: 1,
-			method: "tools/call",
+			method,
 			params: {
-				name,
-				arguments: args,
+				...params,
 				// There is no handshake, so every request describes its own client.
 				_meta: {
 					"io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
@@ -38,9 +45,13 @@ async function callTool(name: string, args: Record<string, unknown>) {
 	});
 	const ctx = createExecutionContext();
 	const response = await worker.fetch(request, env, ctx);
-	const reply = await response.json<ToolReply>();
+	const reply = await response.json<T>();
 	await waitOnExecutionContext(ctx);
 	return reply;
+}
+
+function callTool(name: string, args: Record<string, unknown>) {
+	return send<ToolReply>("tools/call", { name, arguments: args }, name);
 }
 
 const aliNote = {
@@ -113,4 +124,35 @@ it.each([
 	// Bad input comes back as a tool error or a protocol error, never as a success.
 	expect(reply.result?.isError ?? true).toBe(true);
 	expect((await env.NOTES.list()).keys).toHaveLength(0);
+});
+
+it("returns structured data beside the text from every tool", async () => {
+	const { body, ...summary } = aliNote;
+	const created = (await callTool("create_note", aliNote)).result.structuredContent;
+	expect(created).toMatchObject(summary);
+	const id = created?.id;
+
+	const listed = (await callTool("list_notes", {})).result;
+	// toEqual, not toMatchObject: it also proves the list leaves out the full text.
+	expect(listed.structuredContent).toEqual({ notes: [created] });
+	expect(listed.content[0].text).toContain(id);
+
+	const read = (await callTool("get_note", { id })).result.structuredContent;
+	expect(read).toEqual({ ...created, body });
+
+	const deleted = (await callTool("delete_note", { id })).result.structuredContent;
+	expect(deleted).toEqual(created);
+});
+
+it("labels which tools read, add and delete", async () => {
+	const { tools } = (await send<ListReply>("tools/list", {})).result;
+	const reads = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+
+	expect(Object.fromEntries(tools.map((tool) => [tool.name, tool.annotations]))).toEqual({
+		list_notes: reads,
+		get_note: reads,
+		create_note: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+		delete_note: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+	});
+	for (const tool of tools) expect(tool.outputSchema).toBeDefined();
 });

@@ -1,20 +1,27 @@
 // Everything that reads or writes notes in Workers KV. The tools in server.ts
 // call these functions and never touch KV themselves.
 
+import { z } from "zod";
+
 export const NOTE_KINDS = ["call", "meeting", "email", "other"] as const;
 
 // What list_notes shows: enough to recognise a note, without its full text.
-export interface NoteSummary {
-	id: string;
-	customer: string;
-	title: string;
-	kind: (typeof NOTE_KINDS)[number];
-	createdAt: string;
-}
+// The tools use these schemas as their output schemas, and the TypeScript types below
+// come from them too, so the type and the check can't drift apart.
+export const noteSummarySchema = z.object({
+	id: z.string().describe("Pass this to get_note or delete_note."),
+	customer: z.string(),
+	title: z.string(),
+	kind: z.enum(NOTE_KINDS),
+	createdAt: z.string().describe("When the note was saved, in UTC, in ISO 8601 format."),
+});
 
-export interface Note extends NoteSummary {
-	body: string;
-}
+export const noteSchema = noteSummarySchema.extend({
+	body: z.string().describe("The note's full text."),
+});
+
+export type NoteSummary = z.infer<typeof noteSummarySchema>;
+export type Note = z.infer<typeof noteSchema>;
 
 // The shape newId() makes below: 13 digits, a dash, then 8 hex characters.
 export const NOTE_ID_PATTERN = /^\d{13}-[0-9a-f]{8}$/;
@@ -32,7 +39,7 @@ function newId(now: number): string {
 export async function createNote(
 	kv: KVNamespace,
 	input: Pick<Note, "customer" | "title" | "body" | "kind">,
-): Promise<Note> {
+): Promise<NoteSummary> {
 	const now = Date.now();
 	const { body, ...rest } = input;
 	const summary: NoteSummary = { id: newId(now), ...rest, createdAt: new Date(now).toISOString() };
@@ -40,7 +47,7 @@ export async function createNote(
 	// The summary is also saved as metadata, because KV returns metadata with a list.
 	// Without it, listing 20 notes would need 20 more reads.
 	await kv.put(PREFIX + note.id, JSON.stringify(note), { metadata: summary });
-	return note;
+	return summary;
 }
 
 export async function getNote(kv: KVNamespace, id: string): Promise<Note | null> {
@@ -57,10 +64,12 @@ export async function listNotes(
 	return page.list_complete ? { notes } : { notes, nextCursor: page.cursor };
 }
 
-// Returns the deleted note, or null if there was none. KV's own delete succeeds
+// Returns the deleted note's summary, or null if there was none. KV's own delete succeeds
 // either way, so we read first to be able to tell the difference.
-export async function deleteNote(kv: KVNamespace, id: string): Promise<Note | null> {
+export async function deleteNote(kv: KVNamespace, id: string): Promise<NoteSummary | null> {
 	const note = await getNote(kv, id);
-	if (note) await kv.delete(PREFIX + id);
-	return note;
+	if (!note) return null;
+	await kv.delete(PREFIX + id);
+	const { body: _body, ...summary } = note;
+	return summary;
 }

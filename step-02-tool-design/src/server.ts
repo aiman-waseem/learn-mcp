@@ -1,13 +1,27 @@
 import { env } from "cloudflare:workers";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { createNote, deleteNote, getNote, listNotes, NOTE_ID_PATTERN, NOTE_KINDS } from "./notes.ts";
+import {
+	createNote,
+	deleteNote,
+	getNote,
+	listNotes,
+	NOTE_ID_PATTERN,
+	NOTE_KINDS,
+	noteSchema,
+	noteSummarySchema,
+} from "./notes.ts";
 
 // get_note and delete_note take the same ID, so they share one rule for it.
 const noteId = z
 	.string()
 	.regex(NOTE_ID_PATTERN)
 	.describe("The note's ID, exactly as list_notes or create_note returned it.");
+
+// Annotations are hints for the app (Claude, ChatGPT), which can use them to decide when
+// to ask the user first. They don't enforce anything. openWorldHint is false on every
+// tool, because the tools reach nothing outside our own store.
+const READS = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
 // The factory: it runs once per request and returns a brand-new server,
 // so nothing from one user's request can leak into another's.
@@ -37,6 +51,11 @@ export function createServer(): McpServer {
 					.optional()
 					.describe("Leave out for the first page. For the next page, pass the cursor from the previous result."),
 			}),
+			outputSchema: z.object({
+				notes: z.array(noteSummarySchema),
+				nextCursor: z.string().optional().describe("Present only when there are more notes."),
+			}),
+			annotations: READS,
 		},
 		async ({ limit, cursor }) => {
 			const { notes, nextCursor } = await listNotes(env.NOTES, limit, cursor);
@@ -45,7 +64,11 @@ export function createServer(): McpServer {
 			);
 			if (lines.length === 0) lines.push("No notes found.");
 			if (nextCursor) lines.push(`More notes are available. Next cursor: ${nextCursor}`);
-			return { content: [{ type: "text", text: lines.join("\n") }] };
+			return {
+				// The text keeps the IDs, in case an app shows the model only the text.
+				content: [{ type: "text", text: lines.join("\n") }],
+				structuredContent: { notes, nextCursor },
+			};
 		},
 	);
 
@@ -56,6 +79,8 @@ export function createServer(): McpServer {
 			description:
 				"Read one saved account note in full, including its text. Use this when the user asks what a note says or what a customer wanted. It needs the note's ID: if you don't have it, use list_notes to find it.",
 			inputSchema: z.object({ id: noteId }),
+			outputSchema: noteSchema,
+			annotations: READS,
 		},
 		async ({ id }) => {
 			const note = await getNote(env.NOTES, id);
@@ -63,7 +88,7 @@ export function createServer(): McpServer {
 				return { isError: true, content: [{ type: "text", text: `No note has the ID ${id}.` }] };
 			}
 			const text = `${note.title}\nCustomer: ${note.customer}\nKind: ${note.kind}\nCreated: ${note.createdAt}\n\n${note.body}`;
-			return { content: [{ type: "text", text }] };
+			return { content: [{ type: "text", text }], structuredContent: note };
 		},
 	);
 
@@ -96,11 +121,15 @@ export function createServer(): McpServer {
 					.enum(NOTE_KINDS)
 					.describe("How the contact happened. Use 'other' if it wasn't a call, meeting or email, or if the user didn't say."),
 			}),
+			outputSchema: noteSummarySchema,
+			// destructiveHint counts as true if a writing tool leaves it out. This one only adds.
+			annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 		},
 		async (input) => {
 			const note = await createNote(env.NOTES, input);
 			return {
 				content: [{ type: "text", text: `Saved the note "${note.title}" for ${note.customer}. ID: ${note.id}` }],
+				structuredContent: note,
 			};
 		},
 	);
@@ -112,6 +141,8 @@ export function createServer(): McpServer {
 			description:
 				"Permanently delete one saved account note. It can't be undone. Use this only when the user asks to delete or remove a note. It needs the note's ID: if you don't have it, use list_notes to find it.",
 			inputSchema: z.object({ id: noteId }),
+			outputSchema: noteSummarySchema.describe("The note that was deleted."),
+			annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 		},
 		async ({ id }) => {
 			const note = await deleteNote(env.NOTES, id);
@@ -120,6 +151,7 @@ export function createServer(): McpServer {
 			}
 			return {
 				content: [{ type: "text", text: `Deleted the note "${note.title}" for ${note.customer}.` }],
+				structuredContent: note,
 			};
 		},
 	);
