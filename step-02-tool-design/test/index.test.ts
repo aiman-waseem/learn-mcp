@@ -1,5 +1,5 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
-import { beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
 
 const PROTOCOL_VERSION = "2026-07-28";
@@ -73,6 +73,11 @@ async function createNote(changes: Partial<typeof aliNote> = {}) {
 beforeEach(async () => {
 	const { keys } = await env.NOTES.list();
 	await Promise.all(keys.map((key) => env.NOTES.delete(key.name)));
+});
+
+// Undo any faked KV failure, so it can't leak into the next test.
+afterEach(() => {
+	vi.restoreAllMocks();
 });
 
 it("reads back a note that an earlier request created", async () => {
@@ -155,4 +160,45 @@ it("labels which tools read, add and delete", async () => {
 		delete_note: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 	});
 	for (const tool of tools) expect(tool.outputSchema).toBeDefined();
+});
+
+const MISSING_ID = "8201000000000-3fa9c1d2";
+
+it.each(["get_note", "delete_note"])("%s says what to do when no note has the ID", async (tool) => {
+	const { result } = await callTool(tool, { id: MISSING_ID });
+	expect(result.isError).toBe(true);
+	expect(result.content[0].text).toContain(MISSING_ID);
+	expect(result.content[0].text).toContain("Use list_notes");
+});
+
+it("explains a badly formed ID in words, not as a code pattern", async () => {
+	const { result } = await callTool("get_note", { id: "ali" });
+	expect(result.isError).toBe(true);
+	expect(result.content[0].text).toContain("Use list_notes");
+	expect(result.content[0].text).not.toContain("pattern");
+});
+
+it("refuses an input the tool doesn't have, and names it", async () => {
+	const { result } = await callTool("list_notes", { customer: "Karachi Foods" });
+	expect(result.isError).toBe(true);
+	expect(result.content[0].text).toContain("customer");
+});
+
+// The simulated KV accepts any cursor and never breaks, so these tests fake the failure.
+it.each([
+	["list_notes", "list", {}, "Try once more"],
+	["list_notes", "list", { cursor: "made-up" }, "without a cursor"],
+	["get_note", "get", { id: MISSING_ID }, "Try once more"],
+	["create_note", "put", aliNote, "use list_notes to check"],
+	["delete_note", "get", { id: MISSING_ID }, "safe to try once more"],
+] as const)("%s gives a plain message when KV's %s fails (%o)", async (tool, method, args, advice) => {
+	vi.spyOn(env.NOTES, method).mockRejectedValue(new Error("internal KV detail"));
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+	const { result } = await callTool(tool, args);
+	expect(result.isError).toBe(true);
+	expect(result.content[0].text).toContain(advice);
+	// The raw error is for our logs, never for the model.
+	expect(result.content[0].text).not.toContain("internal KV detail");
+	expect(log).toHaveBeenCalledOnce();
 });
