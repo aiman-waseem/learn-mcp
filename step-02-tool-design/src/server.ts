@@ -1,88 +1,125 @@
+import { env } from "cloudflare:workers";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { createNote, deleteNote, getNote, listNotes, NOTE_ID_PATTERN, NOTE_KINDS } from "./notes.ts";
+
+// get_note and delete_note take the same ID, so they share one rule for it.
+const noteId = z
+	.string()
+	.regex(NOTE_ID_PATTERN)
+	.describe("The note's ID, exactly as list_notes or create_note returned it.");
 
 // The factory: it runs once per request and returns a brand-new server,
 // so nothing from one user's request can leak into another's.
+// The notes live in KV (env.NOTES), never in a variable here.
 export function createServer(): McpServer {
 	const server = new McpServer({ name: "learn-mcp-step-02", version: "1.0.0" });
 
 	server.registerTool(
-		"greet",
+		"list_notes",
 		{
-			title: "Greet a person",
+			title: "List account notes",
 			// The model reads this text to decide when to call the tool.
 			description:
-				"Return a friendly greeting for one person. Use this when the user asks to greet, welcome or say hello to someone by name.",
+				"List saved account notes about customers, newest first. Use this to browse notes, or to find the ID of a note about a customer or topic. Returns each note's ID, customer, title, kind and date, but not its full text: use get_note for that.",
 			inputSchema: z.object({
-				name: z
+				limit: z
+					.number()
+					.int()
+					.min(1)
+					.max(50)
+					.default(20)
+					.describe("How many notes to return, from 1 to 50."),
+				cursor: z
+					.string()
+					.min(1)
+					.max(1024)
+					.optional()
+					.describe("Leave out for the first page. For the next page, pass the cursor from the previous result."),
+			}),
+		},
+		async ({ limit, cursor }) => {
+			const { notes, nextCursor } = await listNotes(env.NOTES, limit, cursor);
+			const lines = notes.map(
+				(note) => `${note.id} | ${note.customer} | ${note.title} | ${note.kind} | ${note.createdAt}`,
+			);
+			if (lines.length === 0) lines.push("No notes found.");
+			if (nextCursor) lines.push(`More notes are available. Next cursor: ${nextCursor}`);
+			return { content: [{ type: "text", text: lines.join("\n") }] };
+		},
+	);
+
+	server.registerTool(
+		"get_note",
+		{
+			title: "Read an account note",
+			description:
+				"Read one saved account note in full, including its text. Use this when the user asks what a note says or what a customer wanted. It needs the note's ID: if you don't have it, use list_notes to find it.",
+			inputSchema: z.object({ id: noteId }),
+		},
+		async ({ id }) => {
+			const note = await getNote(env.NOTES, id);
+			if (!note) {
+				return { isError: true, content: [{ type: "text", text: `No note has the ID ${id}.` }] };
+			}
+			const text = `${note.title}\nCustomer: ${note.customer}\nKind: ${note.kind}\nCreated: ${note.createdAt}\n\n${note.body}`;
+			return { content: [{ type: "text", text }] };
+		},
+	);
+
+	server.registerTool(
+		"create_note",
+		{
+			title: "Save an account note",
+			description:
+				"Save a new account note about a customer. Use this when the user asks to note, save, log or remember something about a customer, such as a call or a meeting. It always adds a new note and can't change an existing one. Returns the new note's ID.",
+			inputSchema: z.object({
+				customer: z
+					.string()
+					.trim()
+					.min(1)
+					.max(80)
+					.describe("The customer's company name, for example 'Karachi Foods'."),
+				title: z
 					.string()
 					.trim()
 					.min(1)
 					.max(100)
-					.describe("The name of the person to greet, for example 'Ayesha'."),
+					.describe("A short summary of the note, for example 'Ali wants a price list on Friday'."),
+				body: z
+					.string()
+					.trim()
+					.min(1)
+					.max(2000)
+					.describe("The full text of the note, including people's names and dates."),
+				kind: z
+					.enum(NOTE_KINDS)
+					.describe("How the contact happened. Use 'other' if it wasn't a call, meeting or email, or if the user didn't say."),
 			}),
-			outputSchema: z.object({ greeting: z.string() }),
-			// Hints for the client: this tool changes nothing and calls no outside service.
-			annotations: { readOnlyHint: true, openWorldHint: false },
 		},
-		async ({ name }) => {
-			const greeting = `Hello, ${name}! Welcome to Stockroom.`;
+		async (input) => {
+			const note = await createNote(env.NOTES, input);
 			return {
-				content: [{ type: "text", text: greeting }],
-				structuredContent: { greeting },
+				content: [{ type: "text", text: `Saved the note "${note.title}" for ${note.customer}. ID: ${note.id}` }],
 			};
 		},
 	);
 
 	server.registerTool(
-		"get_time",
+		"delete_note",
 		{
-			title: "Get the current time",
+			title: "Delete an account note",
 			description:
-				"Return the current date and time in one timezone. Use this when the user asks what time or date it is, now or in a particular place. For a city, pass the IANA timezone that covers it, for example 'Asia/Karachi' for Lahore.",
-			inputSchema: z.object({
-				timezone: z
-					.string()
-					.trim()
-					.min(1)
-					.max(64)
-					.optional()
-					.describe(
-						"IANA timezone name, for example 'Asia/Karachi' or 'Europe/London'. Defaults to 'UTC' when left out.",
-					),
-			}),
-			outputSchema: z.object({
-				timezone: z.string(),
-				localTime: z.string().describe("The date and time in that timezone, for people to read."),
-				utcTime: z.string().describe("The same moment in UTC, in ISO 8601 format."),
-			}),
-			annotations: { readOnlyHint: true, openWorldHint: false },
+				"Permanently delete one saved account note. It can't be undone. Use this only when the user asks to delete or remove a note. It needs the note's ID: if you don't have it, use list_notes to find it.",
+			inputSchema: z.object({ id: noteId }),
 		},
-		async ({ timezone = "UTC" }) => {
-			const now = new Date();
-			let localTime: string;
-			try {
-				localTime = new Intl.DateTimeFormat("en-GB", {
-					dateStyle: "full",
-					timeStyle: "long",
-					timeZone: timezone,
-				}).format(now);
-			} catch {
-				// Intl throws on an unknown timezone. Say how to fix it, so the model can try again.
-				return {
-					isError: true,
-					content: [
-						{
-							type: "text",
-							text: `Unknown timezone "${timezone}". Use an IANA name such as "Asia/Karachi" or "Europe/London".`,
-						},
-					],
-				};
+		async ({ id }) => {
+			const note = await deleteNote(env.NOTES, id);
+			if (!note) {
+				return { isError: true, content: [{ type: "text", text: `No note has the ID ${id}.` }] };
 			}
-
 			return {
-				content: [{ type: "text", text: `The time in ${timezone} is ${localTime}.` }],
-				structuredContent: { timezone, localTime, utcTime: now.toISOString() },
+				content: [{ type: "text", text: `Deleted the note "${note.title}" for ${note.customer}.` }],
 			};
 		},
 	);
