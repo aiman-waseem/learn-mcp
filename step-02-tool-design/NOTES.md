@@ -8,12 +8,12 @@
 
 A remote MCP server that keeps account notes for Stockroom's sales reps. It has no sign-in yet, so anyone with the URL can read, add or delete notes. I only save made-up notes in it.
 
-| Tool | What it does | Label for the app |
-| --- | --- | --- |
-| `list_notes` | Lists notes, newest first, without their full text | Read-only |
-| `get_note` | Reads one note in full | Read-only |
-| `create_note` | Saves a new note | Adds, not destructive |
-| `delete_note` | Deletes one note for good | Destructive |
+| Tool          | What it does                                       | Label for the app     |
+| ------------- | -------------------------------------------------- | --------------------- |
+| `list_notes`  | Lists notes, newest first, without their full text | Read-only             |
+| `get_note`    | Reads one note in full                             | Read-only             |
+| `create_note` | Saves a new note                                   | Adds, not destructive |
+| `delete_note` | Deletes one note for good                          | Destructive           |
 
 `src/server.ts` defines the tools, and `src/notes.ts` is the only file that reads or writes the store. `src/bad-tool.ts` is a bad design kept on purpose and never offered to a model. [COMPARISON.md](COMPARISON.md) explains why the good version works better.
 
@@ -50,13 +50,13 @@ npm run deploy
 
 From my screenshots in this folder. They show that the connector was used, but not the name of each tool.
 
-| Prompt | Expected tool | Claude | ChatGPT |
-| --- | --- | --- | --- |
-| 1. Keep a note about Ali's price list | `create_note` | Saved in Stockroom | Saved in Stockroom (connector mentioned in the prompt) |
-| 2. Remember Lahore Traders' delivery time | `create_note` | **Not used:** saved to Claude's own memory | Saved in Stockroom (connector mentioned in the prompt) |
-| 3. Which customers do I have notes on? | `list_notes` | Used the connector, right answer | Right answer from Stockroom |
-| 4. What did Ali need, and by when? | `list_notes`, then `get_note` | Used the connector twice, right answer | Right answer, but the screenshot shows no tool call |
-| 5. Get rid of Ali's note | `list_notes`, then `delete_note` | _TODO: no screenshot of a retest. In an earlier try the store was empty_ | Said the deletion was rejected, then that the note was gone |
+| Prompt                                    | Expected tool                    | Claude                                                                   | ChatGPT                                                     |
+| ----------------------------------------- | -------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------- |
+| 1. Keep a note about Ali's price list     | `create_note`                    | Saved in Stockroom                                                       | Saved in Stockroom (connector mentioned in the prompt)      |
+| 2. Remember Lahore Traders' delivery time | `create_note`                    | **Not used:** saved to Claude's own memory                               | Saved in Stockroom (connector mentioned in the prompt)      |
+| 3. Which customers do I have notes on?    | `list_notes`                     | Used the connector, right answer                                         | Right answer from Stockroom                                 |
+| 4. What did Ali need, and by when?        | `list_notes`, then `get_note`    | Used the connector twice, right answer                                   | Right answer, but the screenshot shows no tool call         |
+| 5. Get rid of Ali's note                  | `list_notes`, then `delete_note` | _TODO: no screenshot of a retest. In an earlier try the store was empty_ | Said the deletion was rejected, then that the note was gone |
 
 **What I noticed**
 
@@ -68,8 +68,6 @@ From my screenshots in this folder. They show that the connector was used, but n
 _TODO (optional, not graded): my answers, for example `1 B, 2 D, 3 A`_
 
 ## Reflection
-
-_DRAFT suggested by Claude: rewrite these three lines in my own words, then delete this line._
 
 - **What did I learn?** I learned that a model chooses a tool from its name, description and inputs, not from my code. I built four notes tools, and saw that a good error message tells the model what to do next.
 - **What was hard, and how did I get past it?** Testing tool selection was hard. Claude saved a note in its own memory instead of using my `create_note` tool. I found this by checking which tool was used. _TODO: how I got past it_
