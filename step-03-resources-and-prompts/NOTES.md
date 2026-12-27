@@ -1,6 +1,47 @@
-**Live MCP URL:** _TODO: add it after deploying_
+**Live MCP URL:** https://learn-mcp-step-03.aiman-mcp.workers.dev/mcp
 
 # Step 03: Resources and prompts notes
+
+**Done when:** _TODO: write one sentence in my own words that can be answered yes or no_
+
+## What this is
+
+The Step 02 notes server, now also offering each note as a resource and one prompt. It has no sign-in yet, so anyone with the URL can read, add or delete notes. I only save made-up notes in it.
+
+- **Tools:** `list_notes`, `get_note`, `create_note` and `delete_note`, unchanged from Step 02.
+- **Resource:** `note://{id}` returns one note's text. The list shows the newest 100 notes.
+- **Prompt:** `summarize_notes`, with an optional `tag`.
+
+`src/server.ts` defines all of these, `src/notes.ts` reads and writes the store, and `src/index.ts` announces when the list of notes changes. That announcement only reaches clients holding a `subscriptions/listen` stream open on the same running copy of the server. Missing it does no harm, because a client gets the current list the next time it asks.
+
+## Run, test and deploy it
+
+Run all commands from `step-03-resources-and-prompts/`. Node.js 24.22.1 or later is needed.
+
+```bash
+npm install
+npm run typecheck
+npm test
+npm run dev
+npm run deploy
+```
+
+The tests and `npm run dev` use a simulated store on my computer. All 32 tests passed on 2026-12-27. The live store, `learn-mcp-step-03-notes`, was created once, and its ID is in `cloudflare.config.ts`.
+
+## Checked in Claude, ChatGPT and the MCP Inspector
+
+| What I tested | Claude | ChatGPT | MCP Inspector |
+| --- | --- | --- | --- |
+| **Note attached as a resource** | Worked: the Karachi Foods note was attached as a file, and Claude answered from it ([claude.png](claude.png)) | Not offered: I found no way to attach a note | Worked: listed both notes and read one ([inspector-resource.png](inspector-resource.png)) |
+| **`summarize_notes` prompt** | Worked: it was added as `summarize_notes_text`, and Claude summarized both notes by customer, with note IDs ([claude-2.png](claude-2.png)). _TODO: did I leave the tag blank?_ | Not offered: I found no way to pick the prompt | Worked: returned the message with the tag `pricing` ([inspector-prompt.png](inspector-prompt.png)) |
+| **Ordinary request with the connector** | Not tested | Worked: found the one note about pricing ([chatgpt.png](chatgpt.png)) | Not tested |
+
+ChatGPT used only the tools on 2026-12-27, so I checked the resource and the prompt in the MCP Inspector instead. In a normal Claude chat, the prompt was under **+**, then **Plugins**. In Claude's Code screen, the same menu showed only connectors, with no notes or prompt.
+
+**What I noticed**
+
+- **An attached note arrives without its details.** The resource returns only the note's text, and the file is named after the note's ID. Claude said the note "has no date", although we do save one. A possible fix is to return the customer, title and date with the text. Not changed.
+- **The prompt's rules made a difference.** ChatGPT got an ordinary request, not my prompt, and gave the deadline as "Friday, January 1, 2027". The note says only "Friday". With the prompt, which says not to guess, Claude pointed out that the notes have no calendar dates. This is one try in two different apps, so it isn't proof.
 
 ## Why MCP prompts are rarely used today
 
@@ -52,3 +93,15 @@ Nothing needs to move now. Two things to keep in mind:
 - **Keep `get_note` as a tool.** It may look like a duplicate of the resource, but without it the model couldn't open a note by itself in an app that only supports tools.
 
 Sources: [MCP Resources](https://modelcontextprotocol.io/specification/2026-07-28/server/resources), [MCP Prompts](https://modelcontextprotocol.io/specification/2026-07-28/server/prompts), [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) and the README files of steps 3 and 10.
+
+## Practice questions
+
+_TODO (optional, not graded): my answers, for example `1 B, 2 D, 3 A`_
+
+## Reflection
+
+_DRAFT suggested by Claude: rewrite these three lines in my own words, then delete this line._
+
+- **What did I learn?** I learned that MCP has three parts, and the difference is who decides: the model calls a tool, the app or user attaches a resource, and the user picks a prompt.
+- **What was hard, and how did I get past it?** _TODO: only I know this. One idea: the notes and the prompt didn't show in Claude's Code screen, but they did in a normal chat._
+- **What will I learn next on my own?** I want to learn how sign-in works, so that each user sees only their own notes. I will practise this in Step 04.
