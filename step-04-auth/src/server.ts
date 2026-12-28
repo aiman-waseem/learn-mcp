@@ -7,6 +7,7 @@ import {
 	ResourceTemplate,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { type Caller, callerSchema } from "./caller.ts";
 import {
 	createNote,
 	deleteNote,
@@ -91,12 +92,39 @@ function summarizeNotesMessage(tag?: string): string {
 	].join("\n");
 }
 
+interface ServerOptions {
+	/** The signed-in user, already checked. Every tool can use it. */
+	caller: Caller;
+	/** Called after a note is created or deleted (see index.ts). */
+	onNotesChanged: () => void;
+}
+
 // The factory: it runs once per request and returns a brand-new server,
 // so nothing from one user's request can leak into another's.
 // The notes live in KV (env.NOTES), never in a variable here.
-// onNotesChanged is called after a note is created or deleted (see index.ts).
-export function createServer({ onNotesChanged }: { onNotesChanged: () => void }): McpServer {
+export function createServer({ caller, onNotesChanged }: ServerOptions): McpServer {
 	const server = new McpServer({ name: "learn-mcp-step-04", version: "1.0.0" });
+
+	server.registerTool(
+		"who_am_i",
+		{
+			title: "Show who is signed in",
+			description:
+				"Show the signed-in user's ID, the ID of the company this connection was made for, and the user's current role in it (admin or member). Use this when the user asks which account, company or role they are using.",
+			inputSchema: z.strictObject({}),
+			outputSchema: callerSchema,
+			annotations: READS,
+		},
+		() => ({
+			content: [
+				{
+					type: "text",
+					text: `User ID: ${caller.userId}\nCompany ID: ${caller.companyId}\nRole: ${caller.role}`,
+				},
+			],
+			structuredContent: caller,
+		}),
+	);
 
 	server.registerTool(
 		"list_notes",

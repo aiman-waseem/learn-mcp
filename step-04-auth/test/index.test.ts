@@ -1,57 +1,24 @@
-import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { env } from "cloudflare:test";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
+import { addMember, makeToken, mcpRequest, prepareDatabase, type ToolReply } from "./helpers.ts";
 
-const PROTOCOL_VERSION = "2026-07-28";
-
-interface ToolReply {
-	result: {
-		isError?: boolean;
-		content: { type: string; text: string }[];
-		structuredContent?: Record<string, unknown>;
-	};
-}
+// Every request in this file comes from the same signed-in user.
+let userToken = "";
+beforeAll(async () => {
+	await prepareDatabase();
+	userToken = await makeToken(await addMember("member"));
+});
 
 interface ListReply {
 	result: { tools: { name: string; outputSchema?: object; annotations?: object }[] };
 }
 
-// Builds one request, the way an MCP client would.
-function mcpRequest(method: string, params: Record<string, unknown>, name?: string) {
-	return new Request<unknown, IncomingRequestCfProperties>("https://example.com/mcp", {
-		method: "POST",
-		headers: {
-			"content-type": "application/json",
-			accept: "application/json, text/event-stream",
-			"mcp-protocol-version": PROTOCOL_VERSION,
-			"mcp-method": method,
-			...(name && { "mcp-name": name }),
-		},
-		body: JSON.stringify({
-			jsonrpc: "2.0",
-			id: 1,
-			method,
-			params: {
-				...params,
-				// There is no handshake, so every request describes its own client.
-				_meta: {
-					"io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-					"io.modelcontextprotocol/clientInfo": { name: "test", version: "1.0.0" },
-					"io.modelcontextprotocol/clientCapabilities": {},
-				},
-			},
-		}),
-	});
-}
-
 // Sends one request to our Worker and returns its reply.
 // Every request gets a brand-new server, so a note can only survive in KV.
 async function send<T>(method: string, params: Record<string, unknown>, name?: string) {
-	const ctx = createExecutionContext();
-	const response = await worker.fetch(mcpRequest(method, params, name), env, ctx);
-	const reply = await response.json<T>();
-	await waitOnExecutionContext(ctx);
-	return reply;
+	const response = await worker.fetch(mcpRequest(method, params, name, userToken), env);
+	return response.json<T>();
 }
 
 function callTool(name: string, args: Record<string, unknown>) {
@@ -158,6 +125,7 @@ it("labels which tools read, add and delete", async () => {
 	const reads = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
 	expect(Object.fromEntries(tools.map((tool) => [tool.name, tool.annotations]))).toEqual({
+		who_am_i: reads,
 		list_notes: reads,
 		get_note: reads,
 		create_note: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -273,8 +241,13 @@ it.each([
 
 // Opens a subscriptions/listen stream and returns a function that waits for the next message.
 async function listen() {
-	const request = mcpRequest("subscriptions/listen", { notifications: { resourcesListChanged: true } });
-	const response = await worker.fetch(request, env, createExecutionContext());
+	const request = mcpRequest(
+		"subscriptions/listen",
+		{ notifications: { resourcesListChanged: true } },
+		undefined,
+		userToken,
+	);
+	const response = await worker.fetch(request, env);
 	if (!response.body) throw new Error("The stream has no body");
 	const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
 	let buffer = "";
