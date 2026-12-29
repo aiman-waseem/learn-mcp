@@ -8,6 +8,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { type Caller, callerSchema } from "./caller.ts";
+import { listCompanyMembers, memberListSchema } from "./members.ts";
 import {
 	createNote,
 	deleteNote,
@@ -127,12 +128,41 @@ export function createServer({ caller, onNotesChanged }: ServerOptions): McpServ
 	);
 
 	server.registerTool(
+		"list_company_members",
+		{
+			title: "List company members",
+			description:
+				"List the people in the signed-in user's company: each person's name, user ID, role and joining date, longest-standing first, up to 100. Only company admins can use this. Use it when an admin asks who is in the company or who has which role.",
+			inputSchema: z.strictObject({}),
+			outputSchema: memberListSchema,
+			annotations: READS,
+		},
+		() =>
+			orExplain(
+				"The members couldn't be listed just now. Try once more, and if it fails again, tell the user.",
+				async () => {
+					// Members can see this tool in the list, and can call it by name. This check is
+					// what stops them, and the role is fresh from the database on every request.
+					if (caller.role !== "admin") {
+						return toolError(
+							"403 Forbidden: only an admin of this company can list its members, and this user's role is member. Trying again or signing in again won't help. Tell the user to ask a company admin.",
+						);
+					}
+					const list = await listCompanyMembers(env.AUTH_DB, caller.companyId);
+					const lines = list.members.map((m) => `${m.name} | ${m.role} | ${m.userId} | ${m.joinedAt}`);
+					if (list.hasMore) lines.push("There are more members than are shown here.");
+					return { content: [{ type: "text", text: lines.join("\n") }], structuredContent: list };
+				},
+			),
+	);
+
+	server.registerTool(
 		"list_notes",
 		{
 			title: "List account notes",
 			// The model reads this text to decide when to call the tool.
 			description:
-				"List saved account notes about customers, newest first. Use this to browse notes, or to find the ID of a note about a customer or topic. Returns each note's ID, customer, title, kind and date, but not its full text: use get_note for that.",
+				"List the signed-in user's own saved account notes about customers, newest first. Use this to browse notes, or to find the ID of a note about a customer or topic. Returns each note's ID, customer, title, kind and date, but not its full text: use get_note for that.",
 			inputSchema: z.strictObject({
 				limit: z
 					.number()
@@ -161,7 +191,7 @@ export function createServer({ caller, onNotesChanged }: ServerOptions): McpServ
 					? "That page couldn't be read. Call list_notes again without a cursor to start from the first page."
 					: "The notes couldn't be listed just now. Try once more, and if it fails again, tell the user.",
 				async () => {
-					const { notes, nextCursor } = await listNotes(env.NOTES, limit, cursor);
+					const { notes, nextCursor } = await listNotes(env.NOTES, caller, limit, cursor);
 					const lines = notes.map(
 						(note) => `${note.id} | ${note.customer} | ${note.title} | ${note.kind} | ${note.createdAt}`,
 					);
@@ -190,7 +220,7 @@ export function createServer({ caller, onNotesChanged }: ServerOptions): McpServ
 			orExplain(
 				"The note couldn't be read just now. Try once more, and if it fails again, tell the user.",
 				async () => {
-					const note = await getNote(env.NOTES, id);
+					const note = await getNote(env.NOTES, caller, id);
 					if (!note) return noteNotFound(id);
 					const text = `${note.title}\nCustomer: ${note.customer}\nKind: ${note.kind}\nCreated: ${note.createdAt}\n\n${note.body}`;
 					return { content: [{ type: "text", text }], structuredContent: note };
@@ -236,7 +266,7 @@ export function createServer({ caller, onNotesChanged }: ServerOptions): McpServ
 				// A failed save may still have worked, and saving again would make a second copy.
 				"The note may not have been saved. Before you try again, use list_notes to check whether it's there, so it isn't saved twice.",
 				async () => {
-					const note = await createNote(env.NOTES, input);
+					const note = await createNote(env.NOTES, caller, input);
 					onNotesChanged();
 					return {
 						content: [
@@ -263,7 +293,7 @@ export function createServer({ caller, onNotesChanged }: ServerOptions): McpServ
 				// Unlike saving, deleting the same ID twice does no harm.
 				"The note may not have been deleted. It's safe to try once more with the same ID, and if it fails again, tell the user.",
 				async () => {
-					const note = await deleteNote(env.NOTES, id);
+					const note = await deleteNote(env.NOTES, caller, id);
 					if (!note) return noteNotFound(id);
 					onNotesChanged();
 					return {
@@ -283,7 +313,7 @@ export function createServer({ caller, onNotesChanged }: ServerOptions): McpServ
 			// Answers resources/list, so an app can show the notes to pick from.
 			list: () =>
 				orProtocolError("The notes couldn't be listed just now.", async () => {
-					const { notes } = await listNotes(env.NOTES, MAX_LISTED_RESOURCES);
+					const { notes } = await listNotes(env.NOTES, caller, MAX_LISTED_RESOURCES);
 					return {
 						resources: notes.map((note) => ({
 							uri: `note://${note.id}`,
@@ -304,7 +334,7 @@ export function createServer({ caller, onNotesChanged }: ServerOptions): McpServ
 			// The URI comes from outside, so check it before it becomes part of a KV key.
 			const parsed = noteId.safeParse(id);
 			const note = parsed.success
-				? await orProtocolError("The note couldn't be read just now.", () => getNote(env.NOTES, parsed.data))
+				? await orProtocolError("The note couldn't be read just now.", () => getNote(env.NOTES, caller, parsed.data))
 				: null;
 			// Never an empty result: that could mean "this note has no text".
 			if (!note) throw new ResourceNotFoundError(uri.href);

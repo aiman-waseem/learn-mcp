@@ -2,6 +2,7 @@
 // call these functions and never touch KV themselves.
 
 import { z } from "zod";
+import type { Caller } from "./caller.ts";
 
 export const NOTE_KINDS = ["call", "meeting", "email", "other"] as const;
 
@@ -26,8 +27,14 @@ export type Note = z.infer<typeof noteSchema>;
 // The shape newId() makes below: 13 digits, a dash, then 8 hex characters.
 export const NOTE_ID_PATTERN = /^\d{13}-[0-9a-f]{8}$/;
 
-// A prefix keeps notes apart from anything else we may store here later.
-const PREFIX = "note:";
+// Whose notes to work on. Every function below needs one, so none can reach all notes.
+export type NoteOwner = Pick<Caller, "companyId" | "userId">;
+
+// Every key starts with the company and the user, like a full postal address. A user in
+// two companies has separate notes in each.
+function ownerPrefix({ companyId, userId }: NoteOwner): string {
+	return `org:${companyId}:user:${userId}:note:`;
+}
 
 // KV always lists keys in alphabetical order. Counting down from a big number gives
 // newer notes smaller IDs, so the newest come first without any sorting.
@@ -38,6 +45,7 @@ function newId(now: number): string {
 
 export async function createNote(
 	kv: KVNamespace,
+	owner: NoteOwner,
 	input: Pick<Note, "customer" | "title" | "body" | "kind">,
 ): Promise<NoteSummary> {
 	const now = Date.now();
@@ -46,30 +54,40 @@ export async function createNote(
 	const note: Note = { ...summary, body };
 	// The summary is also saved as metadata, because KV returns metadata with a list.
 	// Without it, listing 20 notes would need 20 more reads.
-	await kv.put(PREFIX + note.id, JSON.stringify(note), { metadata: summary });
+	await kv.put(ownerPrefix(owner) + note.id, JSON.stringify(note), { metadata: summary });
 	return summary;
 }
 
-export async function getNote(kv: KVNamespace, id: string): Promise<Note | null> {
-	return kv.get<Note>(PREFIX + id, "json");
+// Another user's note ID gives null, just like an ID that doesn't exist.
+export async function getNote(kv: KVNamespace, owner: NoteOwner, id: string): Promise<Note | null> {
+	return kv.get<Note>(ownerPrefix(owner) + id, "json");
 }
 
 export async function listNotes(
 	kv: KVNamespace,
+	owner: NoteOwner,
 	limit: number,
 	cursor?: string,
 ): Promise<{ notes: NoteSummary[]; nextCursor?: string }> {
-	const page = await kv.list<NoteSummary>({ prefix: PREFIX, limit, cursor });
-	const notes = page.keys.flatMap((key) => (key.metadata ? [key.metadata] : []));
+	const prefix = ownerPrefix(owner);
+	const page = await kv.list<NoteSummary>({ prefix, limit, cursor });
+	// The cursor comes from outside, so check the owner of every key as well.
+	const notes = page.keys.flatMap((key) =>
+		key.metadata && key.name.startsWith(prefix) ? [key.metadata] : [],
+	);
 	return page.list_complete ? { notes } : { notes, nextCursor: page.cursor };
 }
 
 // Returns the deleted note's summary, or null if there was none. KV's own delete succeeds
 // either way, so we read first to be able to tell the difference.
-export async function deleteNote(kv: KVNamespace, id: string): Promise<NoteSummary | null> {
-	const note = await getNote(kv, id);
+export async function deleteNote(
+	kv: KVNamespace,
+	owner: NoteOwner,
+	id: string,
+): Promise<NoteSummary | null> {
+	const note = await getNote(kv, owner, id);
 	if (!note) return null;
-	await kv.delete(PREFIX + id);
+	await kv.delete(ownerPrefix(owner) + id);
 	const { body: _body, ...summary } = note;
 	return summary;
 }

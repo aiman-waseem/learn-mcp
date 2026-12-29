@@ -126,6 +126,7 @@ it("labels which tools read, add and delete", async () => {
 
 	expect(Object.fromEntries(tools.map((tool) => [tool.name, tool.annotations]))).toEqual({
 		who_am_i: reads,
+		list_company_members: reads,
 		list_notes: reads,
 		get_note: reads,
 		create_note: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },

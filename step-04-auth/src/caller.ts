@@ -4,9 +4,13 @@ import { COMPANY_CLAIM } from "./auth.ts";
 
 // Who is calling, worked out once per request. Tools get this from us and never take a
 // user or company as an input, so the model can't ask for somebody else's data.
+// The IDs become part of our KV keys, so characters such as ":" are refused: they could
+// make one user's key look like another's.
+const id = z.string().regex(/^[A-Za-z0-9_-]+$/);
+
 export const callerSchema = z.object({
-	userId: z.string().min(1),
-	companyId: z.string().min(1),
+	userId: id,
+	companyId: id,
 	role: z.enum(["admin", "member"]),
 });
 

@@ -9,6 +9,8 @@ import { fetchClientMetadata, isAllowedMetadataUrl } from "./cimd-fetch.ts";
 // like a URL so they can't clash with OAuth's own claims. Nothing is served there.
 export const COMPANY_CLAIM = "https://stockroom.example/org_id";
 
+const MIN_SECRET_LENGTH = 32;
+
 export interface AuthSettings {
 	database: BetterAuthOptions["database"];
 	/** The server's public address, without a path, such as https://example.com. */
@@ -35,8 +37,11 @@ async function findCompanyIds(database: RowFinder, userId: string): Promise<stri
 // Builds the sign-in server. We call this for every request instead of keeping one
 // copy, because on Workers one request can't wait for work that another one started.
 export function createAuth(settings: AuthSettings) {
-	// Without this check, Better Auth can fall back to a well-known default secret.
-	if (!settings.secret) throw new Error("BETTER_AUTH_SECRET is not set.");
+	// Better Auth only warns about a missing or weak secret. We stop instead, so that a
+	// placeholder such as "replace-me" can never protect real sign-ins.
+	if (!settings.secret || settings.secret.length < MIN_SECRET_LENGTH) {
+		throw new Error(`BETTER_AUTH_SECRET must have at least ${MIN_SECRET_LENGTH} characters.`);
+	}
 
 	const auth = betterAuth({
 		appName: "Stockroom",
@@ -55,9 +60,16 @@ export function createAuth(settings: AuthSettings) {
 		// GitHub gives us a token for the user. Keep it encrypted in the database.
 		account: { encryptOAuthTokens: true },
 
-		// The jwt plugin can also hand out tokens for a browser session. They are signed
-		// with the same key as our MCP tokens, so we switch that route off.
-		disabledPaths: ["/token"],
+		// Plugins add web addresses of their own. These are the ones we switch off.
+		disabledPaths: [
+			// Hands out tokens for a browser session, signed with the same key as our MCP tokens.
+			"/token",
+			// These show other members' details, even emails, to any member of the company. Our
+			// list_company_members tool is for admins only, so there must be no way around it.
+			"/organization/list-members",
+			"/organization/get-full-organization",
+			"/organization/get-active-member-role",
+		],
 
 		advanced: {
 			// Cloudflare sets this header itself, so a caller can't fake its address.

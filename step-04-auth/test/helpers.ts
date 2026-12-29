@@ -58,16 +58,17 @@ export interface Membership {
 	companyId: string;
 }
 
-// Puts a new user in a new company, straight into the simulated database.
-export async function addMember(role: string): Promise<Membership> {
-	const userId = crypto.randomUUID();
-	const companyId = crypto.randomUUID();
+// Puts a user in a company, straight into the simulated database. Both are new unless an
+// existing one is passed.
+export async function addMember(role: string, existing: Partial<Membership> = {}): Promise<Membership> {
+	const { userId = crypto.randomUUID(), companyId = crypto.randomUUID() } = existing;
 	const now = new Date().toISOString();
 	const db = env.AUTH_DB;
+	// "or ignore" leaves an existing user or company as it is.
 	await db.batch([
-		db.prepare("insert into user (id, name, email, emailVerified, createdAt, updatedAt) values (?, ?, ?, 1, ?, ?)")
+		db.prepare("insert or ignore into user (id, name, email, emailVerified, createdAt, updatedAt) values (?, ?, ?, 1, ?, ?)")
 			.bind(userId, "Test user", `${userId}@example.com`, now, now),
-		db.prepare("insert into organization (id, name, slug, createdAt) values (?, ?, ?, ?)")
+		db.prepare("insert or ignore into organization (id, name, slug, createdAt) values (?, ?, ?, ?)")
 			.bind(companyId, "Test company", companyId, now),
 		db.prepare("insert into member (id, organizationId, userId, role, createdAt) values (?, ?, ?, ?, ?)")
 			.bind(crypto.randomUUID(), companyId, userId, role, now),

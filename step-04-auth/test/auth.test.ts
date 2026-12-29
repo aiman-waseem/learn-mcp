@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import { COMPANY_CLAIM } from "../src/auth.ts";
+import { COMPANY_CLAIM, createAuth } from "../src/auth.ts";
 import { fetchClientMetadata, isAllowedMetadataUrl } from "../src/cimd-fetch.ts";
 import worker from "../src/index.ts";
 import { mcpRequest, prepareDatabase, SITE, type ToolReply } from "./helpers.ts";
@@ -199,6 +199,16 @@ it("signs a new user in, gives them a company as admin, and puts it in the token
 		role: "admin",
 	});
 
+	// She is the admin of her own company, so she can list its members.
+	const people = await worker.fetch(
+		mcpRequest("tools/call", { name: "list_company_members", arguments: {} }, "list_company_members", tokens.access_token),
+		env,
+	);
+	expect((await people.json<ToolReply>()).result.structuredContent).toEqual({
+		members: [{ userId: claims.sub, name: "Amna", role: "admin", joinedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) }],
+		hasMore: false,
+	});
+
 	// Once she is removed from the company, the app can't get another token for it.
 	await env.AUTH_DB.prepare("delete from member where organizationId = ?").bind(claims[COMPANY_CLAIM]).run();
 	const refused = await token(browser, {
@@ -242,6 +252,28 @@ it("doesn't offer the browser-session token route", async () => {
 	expect((await new Browser().open("/api/auth/token")).status).toBe(404);
 });
 
+it("gives a signed-in person no other way to see the company's members", async () => {
+	pretendToBeGitHub({ id: 3, name: "Sana", email: "sana@example.com" });
+	const browser = new Browser();
+	await signIn(browser, await registerApp(browser));
+
+	// She is signed in: a route we left on answers her.
+	const own = await browser.open("/api/auth/organization/list");
+	expect(own.status).toBe(200);
+	const [company] = await own.json<{ id: string }[]>();
+
+	for (const route of ["list-members", "get-full-organization", "get-active-member-role"]) {
+		const response = await browser.open(`/api/auth/organization/${route}?organizationId=${company?.id}`);
+		expect(response.status, route).toBe(404);
+	}
+});
+
+it.each(["", "replace-me", "x".repeat(31)])("refuses to start with a weak secret (%j)", (secret) => {
+	const settings = { database: env.AUTH_DB, baseURL: SITE, githubClientId: "id", githubClientSecret: "secret" };
+	expect(() => createAuth({ ...settings, secret })).toThrow("BETTER_AUTH_SECRET");
+	expect(() => createAuth({ ...settings, secret: "x".repeat(32) })).not.toThrow();
+});
+
 it("only accepts app documents from the hosts we know", () => {
 	expect(isAllowedMetadataUrl("https://claude.ai/oauth/claude-code-client-metadata")).toBe(true);
 	expect(isAllowedMetadataUrl("https://chatgpt.com/oauth/client.json")).toBe(true);
@@ -251,13 +283,19 @@ it("only accepts app documents from the hosts we know", () => {
 });
 
 it.each([301, 302, 303, 307, 308])("refuses an app document that redirects (%i)", async (status) => {
-	vi.spyOn(globalThis, "fetch").mockResolvedValue(
+	const fetched = vi.spyOn(globalThis, "fetch").mockResolvedValue(
 		new Response(null, { status, headers: { location: "https://evil.example/" } }),
 	);
 	await expect(fetchClientMetadata("https://claude.ai/x")).rejects.toThrow("redirect");
+	// One request only, and it told the runtime not to follow redirects by itself.
+	expect(fetched).toHaveBeenCalledOnce();
+	expect(fetched.mock.calls[0]?.[1]?.redirect).toBe("manual");
 });
 
 it("lets 304 Not Modified through", async () => {
-	vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 304 }));
-	expect((await fetchClientMetadata("https://claude.ai/x")).status).toBe(304);
+	const fetched = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 304 }));
+	const response = await fetchClientMetadata("https://claude.ai/x", { headers: { "if-none-match": '"v1"' } });
+	expect(response.status).toBe(304);
+	// Without this header the app's host can't know which copy we have, and never answers 304.
+	expect(new Headers(fetched.mock.calls[0]?.[1]?.headers).get("if-none-match")).toBe('"v1"');
 });
